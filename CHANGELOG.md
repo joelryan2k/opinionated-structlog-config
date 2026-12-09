@@ -5,6 +5,27 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0] - 2026-12-09
+
+### Added
+
+- Per-request `access` log line (`log_stream`, `audit`, `usr.*`, `http.*`,
+  `duration`, ID-only `view_kwargs`) and `usr` bound to every line in the request.
+- `ACCESS_LOG.USER_FIELDS` and `ACCESS_LOG.AUDIT_FILTER` hooks in the config dict.
+- `opinionated_structlog_config.security.security_event()` helper (`log_stream="security"`, `audit=True` by default).
+
+### Changed
+
+- **BREAKING:** `MIDDLEWARE` must contain `AuthenticationMiddleware`; the
+  middleware is inserted after it instead of appended.
+- **BREAKING:** `MIDDLEWARE` gets
+  `opinionated_structlog_config.access_log.StructlogRequestMiddleware` instead of
+  `django_structlog.middlewares.RequestMiddleware`; code that looks the latter up fails.
+- **BREAKING:** `request_started` and non-error `request_finished` are no longer
+  logged; use the `access` line. 5xx `request_finished` is still logged at error.
+- **BREAKING:** `user_id` is no longer bound and `DJANGO_STRUCTLOG_USER_ID_FIELD`
+  has no effect; use `usr.id`.
+
 ## [0.3.0] - 2026-08-04
 
 ### Changed
