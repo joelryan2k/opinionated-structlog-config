@@ -36,6 +36,18 @@ def drop_django_structlog_request_lines(logger, method_name, event_dict):
     return event_dict
 
 
+# django-structlog binds the client address as `ip`; Datadog's standard attribute
+# (GeoIP, threat intel) is network.client.ip.
+def rename_ip_to_network_client_ip(logger, method_name, event_dict):
+    if "ip" in event_dict:
+        network = event_dict.get("network") or {}
+        event_dict["network"] = {
+            **network,
+            "client": {**network.get("client", {}), "ip": event_dict.pop("ip")},
+        }
+    return event_dict
+
+
 def common_configure_structlog(config: dict):
     sentry_processors = []
 
@@ -47,6 +59,7 @@ def common_configure_structlog(config: dict):
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,
+            rename_ip_to_network_client_ip,
             structlog.stdlib.filter_by_level,
             timestamper,
             structlog.stdlib.add_logger_name,
@@ -78,6 +91,7 @@ def is_running_in_container():
 def build_formatter(force_json_output = False):
     pre_chain = [
         structlog.contextvars.merge_contextvars,
+        rename_ip_to_network_client_ip,
         timestamper,
         structlog.stdlib.add_logger_name,
         structlog.stdlib.add_log_level,
