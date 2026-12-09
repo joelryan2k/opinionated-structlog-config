@@ -68,6 +68,8 @@ def test_authenticated_request_is_audited(client, capture, django_user_model):
     view_line = next(r for r in records if r["event"] == "hello_from_view")
     assert view_line["usr"] == line["usr"]
     assert view_line["request_id"] == line["request_id"]
+    assert line["network"] == {"client": {"ip": "127.0.0.1"}}
+    assert "ip" not in line
     assert "user_id" not in view_line
     assert not {"request_started", "request_finished"} & {r["event"] for r in records}
 

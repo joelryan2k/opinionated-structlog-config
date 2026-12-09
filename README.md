@@ -19,7 +19,8 @@ LOGGING = opinionated_structlog_config.django.configure_django_for_structlog(MID
 middleware are inserted right after it.
 
 Every request writes one `access` line: `log_stream="access"`, `audit`, `usr`,
-`http.method/route/status_code`, `duration` (ns) and ID-only `view_kwargs`. `usr` is
+`http.method/route/status_code`, `duration` (ns) and ID-only `view_kwargs`. Every line
+in the request also gets `network.client.ip` and `request_id`; `usr` is
 also bound to every other log line in the request. Route on `log_stream` and
 `audit:true` to keep audit lines long-term.
 
