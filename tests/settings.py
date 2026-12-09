@@ -9,13 +9,17 @@ ALLOWED_HOSTS = ["testserver", "localhost"]
 INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.auth",
+    "django.contrib.sessions",
     "django_structlog",
 ]
 
-# RequestMiddleware must already be installed for the live-request test. The
-# django-config test exercises the *appending* behaviour on its own list.
+# The order configure_django_for_structlog produces; the config tests exercise
+# the insertion on their own lists.
 MIDDLEWARE = [
-    "django_structlog.middlewares.RequestMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "opinionated_structlog_config.access_log.StructlogRequestMiddleware",
+    "opinionated_structlog_config.access_log.access_log_middleware",
 ]
 
 ROOT_URLCONF = "tests.urls"

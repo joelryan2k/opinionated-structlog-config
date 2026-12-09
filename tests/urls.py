@@ -13,4 +13,5 @@ def index(request):
 
 urlpatterns = [
     path("", index),
+    path("health/", index),
 ]

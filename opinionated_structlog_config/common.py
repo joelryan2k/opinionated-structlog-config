@@ -25,6 +25,17 @@ def _configure_sentry(config: dict):
         **{'include_local_variables': False, **sentry_options},
     )
 
+# The access log line replaces these; it has the status code plus the duration.
+# 5xx request_finished (logged at error) is kept so error tracking still sees it.
+def drop_django_structlog_request_lines(logger, method_name, event_dict):
+    if event_dict.get("logger") == "django_structlog.middlewares.request" and (
+        event_dict.get("event") == "request_started"
+        or (event_dict.get("event") == "request_finished" and method_name not in ("error", "critical"))
+    ):
+        raise structlog.DropEvent
+    return event_dict
+
+
 def common_configure_structlog(config: dict):
     sentry_processors = []
 
@@ -40,6 +51,7 @@ def common_configure_structlog(config: dict):
             timestamper,
             structlog.stdlib.add_logger_name,
             structlog.stdlib.add_log_level,
+            drop_django_structlog_request_lines,
         ] + sentry_processors + [
             structlog.stdlib.PositionalArgumentsFormatter(),
             structlog.processors.StackInfoRenderer(),

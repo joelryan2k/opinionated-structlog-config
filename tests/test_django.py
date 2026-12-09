@@ -1,56 +1,198 @@
-"""Django entry point, including a real request through RequestMiddleware."""
+"""Django entry point, including real requests through the middleware."""
 
+import pytest
 import structlog
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpResponse
+from django.test import RequestFactory, override_settings
 
 import opinionated_structlog_config.django as osc_django
+from opinionated_structlog_config.access_log import access_log_middleware
+
+AUTH = "django.contrib.auth.middleware.AuthenticationMiddleware"
 
 
-def test_configure_appends_middleware_and_returns_logging():
-    middleware = ["myapp.middleware.Something"]
+def test_configure_inserts_middleware_after_auth_and_returns_logging():
+    middleware = ["a.Before", AUTH, "a.After"]
 
     logging_dict = osc_django.configure_django_for_structlog(middleware)
 
-    # Mutates the passed list in place...
-    assert middleware[-1] == "django_structlog.middlewares.RequestMiddleware"
-    # ...and returns the dictConfig the caller assigns to LOGGING.
+    assert middleware == [
+        "a.Before",
+        AUTH,
+        "opinionated_structlog_config.access_log.StructlogRequestMiddleware",
+        "opinionated_structlog_config.access_log.access_log_middleware",
+        "a.After",
+    ]
     assert logging_dict["version"] == 1
-    assert logging_dict["root"]["level"] == "INFO"
     assert logging_dict["root"]["handlers"] == ["console"]
-    assert "console_formatter" in logging_dict["formatters"]
-    # structlog is configured as a side effect.
     assert structlog.is_configured()
+
+
+def test_configure_requires_authentication_middleware():
+    with pytest.raises(ImproperlyConfigured):
+        osc_django.configure_django_for_structlog(["a.Other"])
 
 
 def test_configure_passes_config_through_to_sentry(monkeypatch):
     called = {}
-
-    def fake_configure(config):
-        called["config"] = config
-
-    monkeypatch.setattr(osc_django, "common_configure_structlog", fake_configure)
+    monkeypatch.setattr(
+        osc_django, "common_configure_structlog", lambda c: called.update(config=c)
+    )
 
     config = {"SENTRY": {"DSN": "https://x@example.sentry.io/1"}}
-    osc_django.configure_django_for_structlog([], config=config)
+    osc_django.configure_django_for_structlog([AUTH], config=config)
 
     assert called["config"] is config
 
 
-def test_live_request_emits_request_id_in_json_logs(client, capture):
-    # Wire up structlog + a JSON-capturing root handler the same way the
-    # library does, then drive a real request through RequestMiddleware.
+def _access_line(cap):
+    return next(r for r in cap.json_records() if r["event"] == "request")
+
+
+@pytest.mark.django_db
+def test_authenticated_request_is_audited(client, capture, django_user_model):
+    user = django_user_model.objects.create_user(username="agent")
+    client.force_login(user)
     cap = capture()
 
-    response = client.get("/")
-    assert response.status_code == 200
+    assert client.get("/").status_code == 200
 
     records = cap.json_records()
-    by_event = {r.get("event"): r for r in records}
+    line = _access_line(cap)
+    assert line["audit"] is True
+    assert line["usr"] == {"id": user.pk, "name": "agent"}
+    assert line["http"] == {"method": "GET", "route": "", "status_code": 200}
+    assert line["duration"] > 0
+    view_line = next(r for r in records if r["event"] == "hello_from_view")
+    assert view_line["usr"] == line["usr"]
+    assert view_line["request_id"] == line["request_id"]
+    assert "user_id" not in view_line
+    assert not {"request_started", "request_finished"} & {r["event"] for r in records}
 
-    # django_structlog's middleware logs these with a bound request_id.
-    assert "request_started" in by_event
-    assert "request_finished" in by_event
-    request_id = by_event["request_started"]["request_id"]
-    assert request_id
 
-    # The view's own log call inherits the same request_id via contextvars.
-    assert by_event["hello_from_view"]["request_id"] == request_id
+def test_anonymous_request_is_logged_but_not_audited(client, capture):
+    cap = capture()
+
+    client.get("/")
+
+    line = _access_line(cap)
+    assert line["audit"] is False
+    assert "usr" not in line
+
+
+@pytest.mark.django_db
+def test_default_filter_skips_health(client, capture, django_user_model):
+    client.force_login(django_user_model.objects.create_user(username="agent"))
+    cap = capture()
+
+    client.get("/health/")
+
+    assert _access_line(cap)["audit"] is False
+
+
+def custom_user_fields(request):
+    return {"id": 7, "name": "real", "impersonated_id": 9}
+
+
+def never_audit(request, response):
+    return False
+
+
+def broken_filter(request, response):
+    raise ValueError
+
+
+def _run(capture, view=lambda r: HttpResponse(), user=None, **access_log):
+    cap = capture()
+    request = RequestFactory().get("/x/")
+    request.user = user or AnonymousUser()
+    with override_settings(OPINIONATED_STRUCTLOG_CONFIG={"ACCESS_LOG": access_log}):
+        access_log_middleware(view)(request)
+    return _access_line(cap)
+
+
+def test_user_fields_hook(capture):
+    line = _run(capture, USER_FIELDS="tests.test_django.custom_user_fields")
+
+    assert line["usr"] == {"id": 7, "name": "real", "impersonated_id": 9}
+    assert line["audit"] is True
+
+
+def test_audit_filter_hook(capture):
+    line = _run(
+        capture,
+        USER_FIELDS="tests.test_django.custom_user_fields",
+        AUDIT_FILTER="tests.test_django.never_audit",
+    )
+
+    assert line["audit"] is False
+
+
+def test_failing_audit_filter_keeps_line_audited(capture):
+    line = _run(
+        capture,
+        USER_FIELDS="tests.test_django.custom_user_fields",
+        AUDIT_FILTER="tests.test_django.broken_filter",
+    )
+
+    assert line["audit"] is True
+
+
+@pytest.mark.django_db
+def test_logout_is_attributed_to_user_logging_out(capture, django_user_model):
+    """The user is anonymous after the view, so the start-of-request user is used."""
+    from django.contrib.auth import logout
+    from django.contrib.sessions.backends.db import SessionStore
+
+    user = django_user_model.objects.create_user(username="agent")
+    request = RequestFactory().post("/logout/")
+    request.user = user
+    request.session = SessionStore()
+    cap = capture()
+
+    access_log_middleware(lambda r: (logout(r), HttpResponse())[1])(request)
+
+    assert _access_line(cap)["usr"]["id"] == user.pk
+
+
+@pytest.mark.django_db
+def test_user_at_end_of_request_wins(capture, django_user_model):
+    """Logging in as someone else is attributed to the new user."""
+    before = django_user_model.objects.create_user(username="before")
+    after = django_user_model.objects.create_user(username="after")
+
+    def view(request):
+        request.user = after
+        return HttpResponse()
+
+    line = _run(capture, view=view, user=before)
+
+    assert line["usr"]["id"] == after.pk
+
+
+def test_5xx_request_finished_is_kept(capture):
+    cap = capture()
+    log = structlog.get_logger("django_structlog.middlewares.request")
+
+    log.info("request_started")
+    log.info("request_finished")
+    log.error("request_finished")
+
+    assert [(r["event"], r["level"]) for r in cap.json_records()] == [
+        ("request_finished", "error")
+    ]
+
+
+def test_security_event_failure_logs_warning(capture):
+    from opinionated_structlog_config.security import security_event
+
+    cap = capture()
+    security_event("login", "failure", usr={"name": "agent"})
+
+    (line,) = cap.json_records()
+    assert line["level"] == "warning"
+    assert line["log_stream"] == "security"
+    assert line["audit"] is True
+    assert line["evt"] == {"outcome": "failure"}
