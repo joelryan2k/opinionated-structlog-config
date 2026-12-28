@@ -3,6 +3,7 @@
 from unittest import mock
 
 import structlog
+from sentry_sdk.data_collection import _resolve_data_collection
 
 from opinionated_structlog_config import common
 
@@ -113,24 +114,42 @@ def test_sentry_branch_inits_sdk_and_adds_processor():
     assert "SentryProcessor" in names
 
 
-def test_sentry_defaults_include_local_variables_to_false():
-    config = {"SENTRY": {"DSN": "https://public@example.ingest.sentry.io/1"}}
+def _init_kwargs(options):
+    config = {"SENTRY": {"DSN": "https://public@example.ingest.sentry.io/1", "OPTIONS": options}}
     with mock.patch("sentry_sdk.init") as init:
         common.common_configure_structlog(config)
-
-    _, kwargs = init.call_args
-    assert kwargs["include_local_variables"] is False
+    return init.call_args.kwargs
 
 
-def test_sentry_options_can_override_include_local_variables():
-    config = {
-        "SENTRY": {
-            "DSN": "https://public@example.ingest.sentry.io/1",
-            "OPTIONS": {"include_local_variables": True},
-        }
-    }
-    with mock.patch("sentry_sdk.init") as init:
-        common.common_configure_structlog(config)
+def test_sentry_defaults_to_not_sending_local_variables():
+    assert _init_kwargs({})["data_collection"]["stack_frame_variables"] is False
 
-    _, kwargs = init.call_args
-    assert kwargs["include_local_variables"] is True
+
+def test_sentry_data_collection_can_be_overridden_per_key():
+    collected = _init_kwargs({"data_collection": {"user_info": True}})["data_collection"]
+    assert collected["user_info"] is True
+    assert collected["stack_frame_variables"] is False
+
+
+def test_sentry_defaults_are_accepted_by_a_real_client():
+    # Unmocked init: an option sentry-sdk rejects would raise here.
+    common._configure_sentry({"SENTRY": {"DSN": None}})
+
+
+def test_sentry_override_leaves_sibling_settings_off():
+    collected = _init_kwargs({"data_collection": {"gen_ai": {"inputs": True}}})["data_collection"]
+    assert collected["gen_ai"] == {"inputs": True, "outputs": False}
+
+
+def _paths(settings, prefix=""):
+    for key, value in settings.items():
+        yield prefix + key
+        if isinstance(value, dict):
+            yield from _paths(value, f"{prefix}{key}.")
+
+
+def test_every_sentry_data_collection_setting_is_listed():
+    # If this fails, sentry-sdk added a setting that is on by default: add it to
+    # common._DATA_COLLECTION.
+    known_to_sdk = _resolve_data_collection({"data_collection": {}})
+    assert set(_paths(known_to_sdk)) - set(_paths(common._DATA_COLLECTION)) == set()

@@ -5,6 +5,34 @@ import logging
 timestamper = structlog.processors.TimeStamper(fmt="iso")
 
 
+# sentry-sdk collects everything it isn't told not to, so every setting is listed
+# here, and a test fails when the locked SDK has one that isn't.
+# frame_context_lines is left on: it is our own source code.
+_DATA_COLLECTION = {
+    'user_info': False,
+    'stack_frame_variables': False,
+    'frame_context_lines': 5,
+    'cookies': {'mode': 'off'},
+    'http_headers': {'request': {'mode': 'off'}},
+    'http_bodies': [],
+    'url_query_params': {'mode': 'off'},
+    'database_query_data': False,
+    'queues': False,
+    'graphql': {'document': False, 'variables': False},
+    'gen_ai': {'inputs': False, 'outputs': False},
+    'mcp': {'inputs': False, 'outputs': False},
+}
+
+
+def _merge(defaults: dict, overrides: dict):
+    merged = dict(defaults)
+    for key, value in overrides.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            value = _merge(merged[key], value)
+        merged[key] = value
+    return merged
+
+
 def _configure_sentry(config: dict):
     import sentry_sdk
     from sentry_sdk.integrations.logging import LoggingIntegration
@@ -12,17 +40,25 @@ def _configure_sentry(config: dict):
     sentry_config = config['SENTRY']
 
     dsn = sentry_config['DSN']
-    sentry_options = sentry_config.get('OPTIONS', {})
+    sentry_options = dict(sentry_config.get('OPTIONS', {}))
+    data_collection = _merge(_DATA_COLLECTION, sentry_options.pop('data_collection', {}))
 
     sentry_sdk.init(
         dsn=dsn,
         integrations=[
+            # SentryProcessor sends events and breadcrumbs, so this must not.
             LoggingIntegration(
                 level=None,
                 event_level=None,
+                breadcrumb_level=None,
             ),
         ],
-        **{'include_local_variables': False, **sentry_options},
+        data_collection=data_collection,
+        **{
+            'attach_stacktrace': False,
+            'max_request_body_size': 'never',
+            **sentry_options,
+        },
     )
 
 # The access log line replaces these; it has the status code plus the duration.

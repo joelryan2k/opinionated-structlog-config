@@ -5,6 +5,22 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-28
+
+### Changed
+
+- **BREAKING:** The `sentry` extra now requires sentry-sdk 3 (and
+  `structlog-sentry>=2.3.0`). Self-hosted Sentry must be 26.4.2 or newer.
+- **BREAKING:** Remove these from your `SENTRY` `OPTIONS`, or startup fails:
+  - `include_local_variables`: use `data_collection={'stack_frame_variables': ...}`.
+  - `profiles_sample_rate`: use `profile_session_sample_rate` and `profile_lifecycle`.
+  - `send_default_pii`, `include_source_context` and anything else sentry-sdk 3
+    removed: see Sentry's 2.x to 3.x migration guide.
+- Every `data_collection` setting is now off, and `max_request_body_size` is
+  `never`. Request bodies, headers and query strings are no longer sent. Source lines
+  around stack frames are kept. Turn settings on one at a time with
+  `OPTIONS['data_collection']`.
+
 ## [1.0.1] - 2026-12-09
 
 ### Fixed
@@ -58,5 +74,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Test suite covering the plain, Django (including a live request through
   `RequestMiddleware`), and Celery entry points, plus rendered JSON output.
 
+[2.0.0]: https://github.com/joelryan2k/opinionated-structlog-config/releases/tag/v2.0.0
 [0.3.0]: https://github.com/joelryan2k/opinionated-structlog-config/releases/tag/v0.3.0
 [0.2.0]: https://github.com/joelryan2k/opinionated-structlog-config/releases/tag/v0.2.0
