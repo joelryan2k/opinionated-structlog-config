@@ -55,6 +55,17 @@ class StructlogRequestMiddleware(RequestMiddleware):
         pass
 
 
+def _set_sentry_user(usr):
+    """Tell Sentry who the user is, by ID only."""
+    if "id" not in usr:
+        return
+    try:
+        import sentry_sdk
+    except ImportError:  # the sentry extra is optional
+        return
+    sentry_sdk.set_user({"id": usr["id"]})
+
+
 def access_log_middleware(get_response):
     config = getattr(settings, "OPINIONATED_STRUCTLOG_CONFIG", {}).get("ACCESS_LOG", {})
     user_fields = import_string(
@@ -71,6 +82,7 @@ def access_log_middleware(get_response):
             usr = user_fields(request)
             if usr:
                 structlog.contextvars.bind_contextvars(usr=usr)
+                _set_sentry_user(usr)
         except Exception:
             usr = {}
             access_logger.exception("access_log_user_failed", log_stream="access")
@@ -78,6 +90,7 @@ def access_log_middleware(get_response):
         try:
             # Whoever is logged in at the end (logins); for logouts, at the start.
             usr = user_fields(request) or usr
+            _set_sentry_user(usr)
             try:
                 audit = bool(usr) and audit_filter(request, response)
             except Exception:

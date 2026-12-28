@@ -87,8 +87,8 @@ def test_configure_builds_expected_chain():
 
 def test_configure_without_sentry_adds_no_sentry_processor():
     common.common_configure_structlog({})
-    names = [type(p).__name__ for p in structlog.get_config()["processors"]]
-    assert "SentryProcessor" not in names
+    names = [getattr(p, "__name__", type(p).__name__) for p in structlog.get_config()["processors"]]
+    assert "send_to_sentry" not in names
 
 
 # --- Sentry branch (init mocked, no network) --------------------------------
@@ -110,8 +110,8 @@ def test_sentry_branch_inits_sdk_and_adds_processor():
     assert kwargs["environment"] == "test"
     assert kwargs["traces_sample_rate"] == 0.25
 
-    names = [type(p).__name__ for p in structlog.get_config()["processors"]]
-    assert "SentryProcessor" in names
+    names = [getattr(p, "__name__", type(p).__name__) for p in structlog.get_config()["processors"]]
+    assert "send_to_sentry" in names
 
 
 def _init_kwargs(options):

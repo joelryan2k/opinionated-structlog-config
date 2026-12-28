@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `never`. Request bodies, headers and query strings are no longer sent. Source lines
   around stack frames are kept. Turn settings on one at a time with
   `OPTIONS['data_collection']`.
+- Log fields attached to Sentry events and breadcrumbs no longer include `usr`,
+  `ip`, `network.client` or the query string in `request`. Log output is unchanged.
+  Other fields are still sent.
+- The Django access log middleware sets the Sentry user to `{'id': usr['id']}` for
+  logged-in requests.
 
 ## [1.0.1] - 2026-12-09
 

@@ -87,6 +87,13 @@ OPINIONATED_STRUCTLOG_CONFIG = {
 # time, e.g. OPTIONS['data_collection'] = {'stack_frame_variables': True}; request
 # bodies also need max_request_body_size. A newer sentry-sdk may add settings
 # that are on by default.
+#
+# Log fields are sent to Sentry with errors and breadcrumbs. usr, ip,
+# network.client and the query string in `request` are removed first. Anything else
+# you log is sent as is, so don't put personal data in other fields.
+#
+# For logged-in Django requests, the access log middleware sets the Sentry user to
+# usr['id'] and nothing else.
 
 import opinionated_structlog_config.django
 LOGGING = opinionated_structlog_config.django.configure_django_for_structlog(MIDDLEWARE, config=OPINIONATED_STRUCTLOG_CONFIG)

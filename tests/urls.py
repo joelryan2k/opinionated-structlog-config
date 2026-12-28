@@ -11,7 +11,15 @@ def index(request):
     return HttpResponse("ok")
 
 
+def boom(request):
+    # A breadcrumb, then an error: both go through SentryProcessor.
+    log = structlog.get_logger("tests.view")
+    log.info("before_boom", request=f"GET {request.get_full_path()}", usr={"name": request.user.get_username()})
+    raise ValueError("boom")
+
+
 urlpatterns = [
+    path("boom/", boom),
     path("", index),
     path("health/", index),
 ]

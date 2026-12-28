@@ -84,12 +84,50 @@ def rename_ip_to_network_client_ip(logger, method_name, event_dict):
     return event_dict
 
 
+# data_collection does not cover log fields, and SentryProcessor forwards them all.
+def _without_personal_fields(event_dict):
+    fields = dict(event_dict)
+
+    for key in ('usr', 'ip'):
+        fields.pop(key, None)
+
+    if 'network' in fields:
+        network = dict(fields.pop('network') or {})
+        network.pop('client', None)
+        if network:
+            fields['network'] = network
+
+    # django-structlog logs "METHOD /path?query". Anything else under this key
+    # (such as a request object) could carry the query string too, so drop it.
+    request = fields.pop('request', None)
+    if isinstance(request, str):
+        fields['request'] = request.split('?', 1)[0]
+
+    return fields
+
+
+def _sentry_processor():
+    """SentryProcessor, fed a filtered copy so the log line itself is unchanged."""
+    from structlog_sentry import SentryProcessor
+
+    sentry_processor = SentryProcessor(event_level=logging.ERROR)
+
+    def send_to_sentry(logger, method_name, event_dict):
+        fields = _without_personal_fields(event_dict)
+        sent = sentry_processor(logger, method_name, fields)
+        event_dict.pop('sentry_skip', None)
+        if 'sentry_id' in sent:
+            event_dict['sentry_id'] = sent['sentry_id']
+        return event_dict
+
+    return send_to_sentry
+
+
 def common_configure_structlog(config: dict):
     sentry_processors = []
 
     if 'SENTRY' in config:
-        from structlog_sentry import SentryProcessor
-        sentry_processors.append(SentryProcessor(event_level=logging.ERROR))
+        sentry_processors.append(_sentry_processor())
         _configure_sentry(config)
 
     structlog.configure(
