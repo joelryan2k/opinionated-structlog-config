@@ -56,14 +56,12 @@ class StructlogRequestMiddleware(RequestMiddleware):
 
 
 def _set_sentry_user(usr):
-    """Tell Sentry who the user is, by ID only."""
-    if "id" not in usr:
-        return
+    """Tell Sentry who the user is, by ID only. Clears the user if there's no ID."""
     try:
         import sentry_sdk
     except ImportError:  # the sentry extra is optional
         return
-    sentry_sdk.set_user({"id": usr["id"]})
+    sentry_sdk.set_user({"id": str(usr["id"])} if "id" in usr else None)
 
 
 def access_log_middleware(get_response):
@@ -77,6 +75,8 @@ def access_log_middleware(get_response):
 
     def middleware(request):
         start = time.perf_counter_ns()
+        # Don't rely on Sentry's integrations to isolate requests from each other.
+        _set_sentry_user({})
         try:
             # Read before the view too: logout leaves the request anonymous.
             usr = user_fields(request)
@@ -90,7 +90,8 @@ def access_log_middleware(get_response):
         try:
             # Whoever is logged in at the end (logins); for logouts, at the start.
             usr = user_fields(request) or usr
-            _set_sentry_user(usr)
+            if usr:  # don't clear a user the view set itself
+                _set_sentry_user(usr)
             try:
                 audit = bool(usr) and audit_filter(request, response)
             except Exception:

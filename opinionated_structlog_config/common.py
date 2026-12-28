@@ -75,8 +75,9 @@ def drop_django_structlog_request_lines(logger, method_name, event_dict):
 # django-structlog binds the client address as `ip`; Datadog's standard attribute
 # (GeoIP, threat intel) is network.client.ip.
 def rename_ip_to_network_client_ip(logger, method_name, event_dict):
-    if "ip" in event_dict:
-        network = event_dict.get("network") or {}
+    network = event_dict.get("network") or {}
+    # `network` may be a caller's own field (network="mainnet"): leave it alone.
+    if "ip" in event_dict and isinstance(network, dict):
         event_dict["network"] = {
             **network,
             "client": {**network.get("client", {}), "ip": event_dict.pop("ip")},
@@ -91,8 +92,8 @@ def _without_personal_fields(event_dict):
     for key in ('usr', 'ip'):
         fields.pop(key, None)
 
-    if 'network' in fields:
-        network = dict(fields.pop('network') or {})
+    if isinstance(fields.get('network'), dict):
+        network = dict(fields.pop('network'))
         network.pop('client', None)
         if network:
             fields['network'] = network
