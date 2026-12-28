@@ -1,3 +1,14 @@
+# Install
+
+Sentry, Django and Celery support are optional extras; the base install pulls in
+none of them.
+
+```
+pip install "opinionated-structlog-config[sentry] @ git+https://github.com/joelryan2k/opinionated-structlog-config@v2.0.0"
+```
+
+Combine them as needed, e.g. `[django,celery,sentry]`.
+
 # Basic config
 
 settings.py
@@ -62,15 +73,27 @@ OPINIONATED_STRUCTLOG_CONFIG = {
         'DSN': '<dsn>',
         'OPTIONS': {
             'traces_sample_rate': sentry_rate,
-            'profiles_sample_rate': sentry_rate,
+            'profile_session_sample_rate': sentry_rate,
+            'profile_lifecycle': 'trace',
             'environment': sentry_env,
         }
     }
 }
 
-# Anything in OPTIONS is passed straight to sentry_sdk.init(). Sentry defaults to
-# include_local_variables=False here; override it in OPTIONS if you want locals
-# attached to stack frames.
+# Anything in OPTIONS is passed straight to sentry_sdk.init() (sentry-sdk 3).
+# Every data_collection setting is off here (no local variables, user info,
+# cookies, headers, bodies, query strings or query data), and request bodies are
+# never sent. Source lines around stack frames are kept. Turn settings on one at a
+# time, e.g. OPTIONS['data_collection'] = {'stack_frame_variables': True}; request
+# bodies also need max_request_body_size. A newer sentry-sdk may add settings
+# that are on by default.
+#
+# Log fields are sent to Sentry with errors and breadcrumbs. usr, ip,
+# network.client and the query string in `request` are removed first. Anything else
+# you log is sent as is, so don't put personal data in other fields.
+#
+# For logged-in Django requests, the access log middleware sets the Sentry user to
+# usr['id'] and nothing else.
 
 import opinionated_structlog_config.django
 LOGGING = opinionated_structlog_config.django.configure_django_for_structlog(MIDDLEWARE, config=OPINIONATED_STRUCTLOG_CONFIG)

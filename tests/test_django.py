@@ -1,11 +1,18 @@
 """Django entry point, including real requests through the middleware."""
 
+import json
+import uuid
+
 import pytest
+import sentry_sdk
 import structlog
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
+from django.core.wsgi import get_wsgi_application
 from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
+from django_structlog.middlewares import request as request_middleware
+from sentry_sdk.transport import Transport
 
 import opinionated_structlog_config.django as osc_django
 from opinionated_structlog_config.access_log import access_log_middleware
@@ -198,3 +205,89 @@ def test_security_event_failure_logs_warning(capture):
     assert line["log_stream"] == "security"
     assert line["audit"] is True
     assert line["evt"] == {"outcome": "failure"}
+
+
+@pytest.fixture
+def sentry_events(monkeypatch):
+    """Config for a real Sentry client, plus the events it would have sent."""
+    events, envelopes = [], []
+
+    class Capture(Transport):
+        def capture_envelope(self, envelope):
+            envelopes.append(envelope.serialize().decode())
+            event = envelope.get_event()
+            if event:
+                events.append(event)
+
+    # Earlier tests leave this module-level logger cached without Sentry.
+    monkeypatch.setattr(
+        request_middleware, "logger", structlog.getLogger(request_middleware.__name__)
+    )
+
+    options = {"transport": Capture(), "traces_sample_rate": 1.0}
+    yield {"SENTRY": {"DSN": "https://x@example.invalid/1", "OPTIONS": options}}, events, envelopes
+    sentry_sdk.get_global_scope().set_client(None)
+    sentry_sdk.set_user(None)
+
+
+@pytest.mark.django_db
+def test_sentry_events_carry_user_id_but_no_query_string_name_or_ip(
+    client, capture, django_user_model, sentry_events
+):
+    config, events, envelopes = sentry_events
+    user = django_user_model.objects.create_user(username="SECRETUSER")
+    client.force_login(user)
+    cap = capture(config)
+
+    # The real WSGI app, not the test client, so Sentry sees the request.
+    environ = RequestFactory().post("/boom/?loan=SECRETQUERY", REMOTE_ADDR="203.0.113.7").environ
+    environ["HTTP_COOKIE"] = client.cookies.output(header="", sep=";").strip()
+    response = get_wsgi_application()(environ, lambda *args: None)
+    response.close()
+    sentry_sdk.flush()
+
+    sent = "".join(envelopes)
+    assert '"type":"transaction"' in sent or '"type":"span"' in sent
+    assert "request_failed" in sent and "before_boom" in sent
+    assert "POST /boom/" in sent
+    for secret in ("SECRETQUERY", "203.0.113.7", "'usr'", '"usr"', "SECRETUSER"):
+        assert secret not in sent, secret
+
+    assert [e["user"] for e in events] == [{"id": str(user.pk)}] * len(events)
+
+    # The log output itself is unchanged.
+    failed = next(r for r in cap.json_records() if r["event"] == "request_failed")
+    assert failed["request"] == "POST /boom/?loan=SECRETQUERY"
+    assert failed["usr"]["name"] == "SECRETUSER"
+    assert failed["network"] == {"client": {"ip": "203.0.113.7"}}
+
+
+def uuid_user_fields(request):
+    return {"id": uuid.UUID(int=5)}
+
+
+def test_sentry_user_id_is_a_plain_string(capture):
+    _run(capture, USER_FIELDS="tests.test_django.uuid_user_fields")
+
+    assert sentry_sdk.get_isolation_scope()._user == {"id": str(uuid.UUID(int=5))}
+    sentry_sdk.set_user(None)
+
+
+def test_sentry_user_does_not_carry_into_the_next_request(capture):
+    sentry_sdk.set_user({"id": "previous"})
+
+    _run(capture)
+
+    assert sentry_sdk.get_isolation_scope()._user is None
+
+
+@pytest.mark.parametrize("network", ["mainnet", 5])
+def test_network_field_that_is_not_a_dict_is_left_alone(capture, sentry_events, network):
+    config, events, _ = sentry_events
+    cap = capture(config)
+
+    structlog.get_logger("tests.network").error("chain", network=network, ip="203.0.113.7")
+
+    assert cap.json_records()[0]["network"] == network
+    assert events[0]["contexts"]["structlog"]["network"] == network
+    assert "ip" not in events[0]["contexts"]["structlog"]
